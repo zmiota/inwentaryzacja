@@ -1,241 +1,406 @@
--- ============================================
--- EKSPORT BAZY DANYCH POSTGRESQL
--- Aplikacja: System Zarządzania Inwentaryzacją
--- Data eksportu: 2025-10-10
--- ============================================
+/*
+# Czysta baza systemu inwentaryzacji
 
--- ============================================
--- 1. SCHEMAT BAZY DANYCH
--- ============================================
+Ten plik jest samodzielnym skryptem instalacyjnym dla nowego serwera Supabase.
+Uruchamiaj go jako pojedynczy skrypt, a nie razem ze starym eksportem lub historią
+migracji, ponieważ zawiera kompletny schemat wymagany przez obecną aplikację.
 
--- Tabela: inventories
-CREATE TABLE IF NOT EXISTS inventories (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    name TEXT NOT NULL,
-    type TEXT NOT NULL DEFAULT 'preliminary',
-    start_date DATE,
-    end_date DATE,
-    start_time TIME,
-    end_time TIME,
-    unit_name TEXT DEFAULT '',
-    unit_address TEXT DEFAULT '',
-    inventory_method TEXT DEFAULT 'ciągły',
-    status TEXT NOT NULL DEFAULT 'active',
-    created_at TIMESTAMPTZ DEFAULT now(),
-    updated_at TIMESTAMPTZ DEFAULT now(),
-    user_id UUID
-);
+## 1. Nowe tabele
 
--- Tabela: categories
+- `categories` — kategorie produktów; na początku pusta.
+- `app_users` — użytkownicy własnego systemu logowania.
+- `inventories` — nagłówki inwentaryzacji.
+- `products` — katalog produktów i ich ceny.
+- `inventory_entries` — pozycje inwentaryzacji wstępnej.
+- `final_inventory_entries` — pozycje inwentaryzacji końcowej.
+- `audit_log` — techniczny dziennik działań systemu.
+
+## 2. Kolumny i dane
+
+- Schemat zawiera wszystkie kolumny używane przez aplikację i jej funkcje brzegowe.
+- Dodawane jest wyłącznie jedno konto: `admin`.
+- Początkowe hasło konta administratora to `admin`; w bazie jest zapisane jako
+  hash bcrypt, a nie jako jawny tekst.
+- Nie są dodawane kategorie, produkty, inwentaryzacje ani wpisy testowe.
+
+## 3. Integralność danych
+
+- Relacje między tabelami mają klucze obce.
+- Po usunięciu inwentaryzacji jej wpisy są usuwane automatycznie.
+- Ceny i ilości nie mogą być ujemne.
+- Wartości netto są wyliczane przez bazę.
+- Daty modyfikacji są aktualizowane automatycznie.
+- Kody kreskowe mogą się powtarzać, zgodnie z działaniem obecnej aplikacji.
+
+## 4. Bezpieczeństwo i zgodność
+
+- RLS jest włączone na każdej tabeli.
+- Tabele używane bezpośrednio przez aplikację mają osobne reguły SELECT,
+  INSERT, UPDATE i DELETE dla ról `anon` oraz `authenticated`, ponieważ obecna
+  aplikacja korzysta z własnego logowania i przekazuje klucz anon Supabase.
+- `audit_log` nie jest udostępniany przeglądarce; wpisy tworzą funkcje systemowe.
+- Funkcje uprzywilejowane mają stałą ścieżkę wyszukiwania i ograniczone uprawnienia.
+- Skrypt nie usuwa żadnych obiektów ani danych.
+
+## 5. Ważne informacje
+
+1. Po instalacji zaloguj się jako `admin` z hasłem `admin`.
+2. Po pierwszym logowaniu zmień hasło w panelu użytkownika.
+3. Ten plik zastępuje stary `database_export.sql` jako czysty eksport instalacyjny.
+4. Stare migracje zawierają dane przykładowe i nie powinny być uruchamiane razem z tym plikiem.
+*/
+
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+-- ========================================
+-- 1. TABELE PODSTAWOWE
+-- ========================================
+
 CREATE TABLE IF NOT EXISTS categories (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    name TEXT NOT NULL UNIQUE,
-    description TEXT DEFAULT '',
-    created_at TIMESTAMPTZ DEFAULT now()
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  name text NOT NULL UNIQUE,
+  description text DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now()
 );
 
--- Tabela: products
-CREATE TABLE IF NOT EXISTS products (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    name TEXT NOT NULL,
-    barcode TEXT,
-    pku_w TEXT DEFAULT '',
-    unit TEXT DEFAULT 'szt',
-    net_price NUMERIC DEFAULT 0,
-    category_id UUID REFERENCES categories(id),
-    created_at TIMESTAMPTZ DEFAULT now(),
-    updated_at TIMESTAMPTZ DEFAULT now(),
-    user_id UUID,
-    invoice_number TEXT DEFAULT '',
-    notes TEXT DEFAULT ''
-);
-
--- Indeks częściowy na barcode (tylko niepuste wartości)
-CREATE UNIQUE INDEX IF NOT EXISTS products_barcode_unique_idx
-ON products (barcode)
-WHERE barcode IS NOT NULL AND barcode != '';
-
--- Tabela: inventory_entries
-CREATE TABLE IF NOT EXISTS inventory_entries (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    inventory_id UUID NOT NULL REFERENCES inventories(id),
-    category_id UUID NOT NULL REFERENCES categories(id),
-    product_name TEXT NOT NULL,
-    pku_w TEXT DEFAULT '',
-    unit TEXT DEFAULT 'szt',
-    quantity NUMERIC NOT NULL DEFAULT 0,
-    net_price NUMERIC NOT NULL DEFAULT 0,
-    net_value NUMERIC GENERATED ALWAYS AS (quantity * net_price) STORED,
-    invoice_number TEXT DEFAULT '',
-    created_at TIMESTAMPTZ DEFAULT now(),
-    updated_at TIMESTAMPTZ DEFAULT now(),
-    barcode TEXT DEFAULT '',
-    notes TEXT DEFAULT ''
-);
-
--- Tabela: final_inventory_entries
-CREATE TABLE IF NOT EXISTS final_inventory_entries (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    inventory_id UUID NOT NULL REFERENCES inventories(id),
-    sequence_number INTEGER NOT NULL,
-    row_number INTEGER NOT NULL DEFAULT 1,
-    pku_w TEXT DEFAULT '',
-    product_name TEXT NOT NULL,
-    unit TEXT DEFAULT 'szt',
-    quantity NUMERIC NOT NULL DEFAULT 0,
-    net_price NUMERIC NOT NULL DEFAULT 0,
-    net_value NUMERIC GENERATED ALWAYS AS (quantity * net_price) STORED,
-    created_at TIMESTAMPTZ DEFAULT now(),
-    updated_at TIMESTAMPTZ DEFAULT now(),
-    barcode TEXT,
-    invoice_number TEXT,
-    notes TEXT,
-    category_id UUID REFERENCES categories(id)
-);
-
--- Tabela: app_users (użytkownicy aplikacji)
 CREATE TABLE IF NOT EXISTS app_users (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    login TEXT NOT NULL UNIQUE,
-    password_hash TEXT NOT NULL,
-    full_name TEXT DEFAULT '',
-    is_admin BOOLEAN DEFAULT false,
-    created_at TIMESTAMPTZ DEFAULT now(),
-    updated_at TIMESTAMPTZ DEFAULT now()
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  login text NOT NULL UNIQUE,
+  password_hash text NOT NULL,
+  full_name text DEFAULT '',
+  is_admin boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  password_is_hashed boolean NOT NULL DEFAULT true,
+  CONSTRAINT check_login_format
+    CHECK (login ~ '^[a-zA-Z0-9._-]+$' AND length(login) >= 3 AND length(login) <= 50)
 );
 
--- ============================================
--- 2. ROW LEVEL SECURITY (RLS)
--- ============================================
+CREATE TABLE IF NOT EXISTS inventories (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  name text NOT NULL,
+  type text NOT NULL DEFAULT 'preliminary',
+  start_date date,
+  end_date date,
+  start_time time,
+  end_time time,
+  unit_name text DEFAULT '',
+  unit_address text DEFAULT '',
+  inventory_method text DEFAULT 'ciągły',
+  status text NOT NULL DEFAULT 'active',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  user_id uuid REFERENCES app_users(id) ON DELETE SET NULL,
+  CONSTRAINT check_inventories_type_valid
+    CHECK (type IN ('preliminary', 'final')),
+  CONSTRAINT check_inventories_status_valid
+    CHECK (status IN ('active', 'completed', 'archived'))
+);
 
--- RLS dla inventories
-ALTER TABLE inventories ENABLE ROW LEVEL SECURITY;
+CREATE TABLE IF NOT EXISTS products (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  name text NOT NULL,
+  barcode text,
+  pku_w text DEFAULT '',
+  unit text DEFAULT 'szt',
+  net_price numeric DEFAULT 0,
+  category_id uuid REFERENCES categories(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  user_id uuid REFERENCES app_users(id) ON DELETE SET NULL,
+  invoice_number text DEFAULT '',
+  notes text DEFAULT '',
+  CONSTRAINT check_products_net_price_positive CHECK (net_price >= 0)
+);
 
--- RLS dla categories
-ALTER TABLE categories ENABLE ROW LEVEL SECURITY;
+CREATE TABLE IF NOT EXISTS inventory_entries (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  inventory_id uuid NOT NULL REFERENCES inventories(id) ON DELETE CASCADE,
+  category_id uuid NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
+  product_name text NOT NULL,
+  pku_w text DEFAULT '',
+  unit text DEFAULT 'szt',
+  quantity numeric NOT NULL DEFAULT 0,
+  net_price numeric NOT NULL DEFAULT 0,
+  net_value numeric GENERATED ALWAYS AS (quantity * net_price) STORED,
+  invoice_number text DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  barcode text DEFAULT '',
+  notes text DEFAULT '',
+  CONSTRAINT check_inventory_entries_quantity_positive CHECK (quantity >= 0),
+  CONSTRAINT check_inventory_entries_net_price_positive CHECK (net_price >= 0)
+);
 
--- RLS dla app_users
-ALTER TABLE app_users ENABLE ROW LEVEL SECURITY;
+CREATE TABLE IF NOT EXISTS final_inventory_entries (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  inventory_id uuid NOT NULL REFERENCES inventories(id) ON DELETE CASCADE,
+  sequence_number integer NOT NULL,
+  row_number integer NOT NULL DEFAULT 1,
+  pku_w text DEFAULT '',
+  product_name text NOT NULL,
+  unit text DEFAULT 'szt',
+  quantity numeric NOT NULL DEFAULT 0,
+  net_price numeric NOT NULL DEFAULT 0,
+  net_value numeric GENERATED ALWAYS AS (quantity * net_price) STORED,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  barcode text,
+  invoice_number text,
+  notes text,
+  category_id uuid REFERENCES categories(id) ON DELETE RESTRICT,
+  CONSTRAINT check_final_inventory_entries_quantity_positive CHECK (quantity >= 0),
+  CONSTRAINT check_final_inventory_entries_net_price_positive CHECK (net_price >= 0),
+  CONSTRAINT check_final_inventory_entries_sequence_positive CHECK (sequence_number > 0),
+  CONSTRAINT check_final_inventory_entries_row_positive CHECK (row_number > 0)
+);
 
--- UWAGA: Dla prostoty, RLS jest wyłączony dla:
--- - inventory_entries
--- - final_inventory_entries
--- - products
+CREATE TABLE IF NOT EXISTS audit_log (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid REFERENCES app_users(id) ON DELETE SET NULL,
+  action text NOT NULL,
+  table_name text NOT NULL,
+  record_id uuid,
+  old_data jsonb,
+  new_data jsonb,
+  ip_address text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
 
--- ============================================
--- 3. DANE - APP_USERS
--- ============================================
+-- Jedyny rekord startowy: konto administratora.
+INSERT INTO app_users (login, password_hash, full_name, is_admin, password_is_hashed)
+VALUES ('admin', crypt('admin', gen_salt('bf', 10)), 'Administrator', true, true)
+ON CONFLICT (login) DO NOTHING;
 
-INSERT INTO app_users (id, login, password_hash, full_name, is_admin, created_at, updated_at) VALUES
-('ca0e1370-aa88-4739-b343-b0b78d1c7699', 'admin', 'admin', 'Administrator', true, '2025-10-03 18:21:46.908224+00', '2025-10-03 18:21:46.908224+00'),
-('26d66309-bbe4-4eec-8841-ee71089ea5d5', 'iza', 'Weronika1603!', 'Izabella Pawłowska', false, '2025-10-03 18:34:02.857752+00', '2025-10-03 18:34:02.857752+00')
-ON CONFLICT (id) DO NOTHING;
+-- ========================================
+-- 2. INDEKSY
+-- ========================================
 
--- ============================================
--- 4. DANE - CATEGORIES
--- ============================================
-
-INSERT INTO categories (id, name, description, created_at) VALUES
-('e5a85486-8360-4917-8f90-999ab1c4e506', 'AGD', '', '2025-10-03 14:32:05.933792+00'),
-('14e4fed8-6437-43f8-bb11-56fa9b06f6f1', 'DES', '', '2025-10-03 14:32:05.933792+00'),
-('48836cf9-3c69-43a2-8c29-e7c9b4b425ef', 'OZDOBY CHOINKOWE', '', '2025-10-03 14:32:05.933792+00'),
-('0884e567-b30a-401d-88d3-fd944735f916', 'KAPTURSCY', '', '2025-10-03 14:32:05.933792+00'),
-('afb8e4f0-1076-4d29-abf9-6c3e1932e5e7', 'ZNICZE', '', '2025-10-03 14:32:05.933792+00'),
-('5376f5d4-8c85-4840-ab70-37a4d47b1b7d', 'SZTUCZNE OGNIE', '', '2025-10-03 14:32:05.933792+00'),
-('dc70541f-12c4-4458-8cc8-2db55a0e93f1', 'CHEMPAK', '', '2025-10-03 14:32:05.933792+00'),
-('76b015e6-a9c1-48eb-8252-58a20ca275de', 'OGRODNICTWO', '', '2025-10-03 14:32:05.933792+00'),
-('b57dc7f9-1aa9-46b8-8a45-6531b6e898d3', 'NAWOZY', '', '2025-10-03 14:32:05.933792+00'),
-('c7131eb4-e9bd-40a1-852d-8e48f5551051', 'PODSTAWKI', '', '2025-10-03 14:32:05.933792+00'),
-('82ebae5a-f4e9-4135-b38d-caf35ec1c627', 'NARZĘDZIA', '', '2025-10-03 14:32:05.933792+00'),
-('b299535a-03c7-4f46-b14b-5bbf7f466805', 'DONICZKI', '', '2025-10-03 14:32:05.933792+00'),
-('9ee7d322-7e2f-46a1-8094-a682c2e40664', 'NASIONA', '', '2025-10-03 14:32:05.933792+00'),
-('f771fffb-2ede-440a-9cb0-55d097cd8c72', 'KORYTKA', '', '2025-10-03 14:32:05.933792+00'),
-('403c7a4a-b16a-4edc-8ad6-b7cabc8dad33', 'KOTWICE', '', '2025-10-03 14:32:05.933792+00'),
-('9064e3a9-d69f-4691-acec-49bdcd7a14fa', 'ZANĘTY', '', '2025-10-03 14:32:05.933792+00'),
-('c80d1d98-6a8d-4a37-8672-faf71ace2491', 'OŁÓ1', '', '2025-10-03 14:32:05.933792+00'),
-('28876d4e-26e4-4b1f-ac9f-f2fe9dc27540', 'GŁÓWKI', '', '2025-10-03 14:32:05.933792+00'),
-('1a4d103e-c376-48f6-b07c-8016cc7e166f', 'DODATKI ZANĘTOWE', '', '2025-10-03 14:32:05.933792+00'),
-('02cf1261-486a-41d7-85b0-763b82d31402', 'ŻYŁKI', '', '2025-10-03 14:32:05.933792+00'),
-('25408930-87f1-4ce9-8eef-7b4338f51ed1', 'GUMY', '', '2025-10-03 14:32:05.933792+00'),
-('11a1497c-1f2d-4c69-bde1-34fdf6587340', 'HACZYKI', '', '2025-10-03 14:32:05.933792+00'),
-('7a3011de-ce25-4fce-bfd3-888e1c38d74d', 'BLACHY', '', '2025-10-03 14:32:05.933792+00'),
-('2bd687ea-63b4-4c76-a809-8110b8672080', 'SPŁAWIKI', '', '2025-10-03 14:32:05.933792+00'),
-('607caa02-2b44-4d0c-824d-0297035a6254', 'AKCESORIA WĘDKARSKIE', '', '2025-10-03 14:32:05.933792+00'),
-('9550e460-8a63-46d3-89cb-60014c1cf15f', 'DOLFOSY', '', '2025-10-03 14:32:05.933792+00'),
-('d6991c68-88ff-4dab-9ab1-9c2c6615d379', 'DOBRZYCA', '', '2025-10-03 14:32:05.933792+00'),
-('d51b47b2-4253-40d9-8776-ebde3e033d78', 'JASZYM', '', '2025-10-03 14:32:05.933792+00'),
-('eee89e5e-e9bd-4750-a638-ab1ab8ea8f11', 'BARSZCZ', '', '2025-10-03 14:32:05.933792+00'),
-('5d1fd688-86db-4aff-b609-36dd97aaaec7', 'BATERIE', '', '2025-10-03 14:32:05.933792+00'),
-('24c8d4c0-57ab-4f1a-8129-aee58616b8d5', 'SPORTECH', '', '2025-10-03 14:32:05.933792+00'),
-('950c5715-a90f-4368-ac19-2806e4915252', 'GRENE', '', '2025-10-03 14:32:05.933792+00'),
-('fbfd51a1-be08-4fb5-92b6-876d6e2cdc9d', 'AVITA', '', '2025-10-03 14:32:05.933792+00'),
-('90872af6-0b89-4589-91bb-33094283e135', 'DELAVAL', '', '2025-10-03 14:32:05.933792+00'),
-('a4a23d31-75cc-4450-87c8-c5e9961b5a09', 'PASZA', '', '2025-10-03 14:32:05.933792+00'),
-('dd2abc33-8224-43bc-99f5-b27157749948', 'KARMY', '', '2025-10-03 14:32:05.933792+00'),
-('530ccbd7-60cc-44c3-b7bd-4784dcaa241d', 'ZOOLOGIA', '', '2025-10-03 14:32:05.933792+00'),
-('6a1b6147-7c17-495a-a8e5-16a6b4d45f5f', 'GAD', '', '2025-10-03 14:32:05.933792+00')
-ON CONFLICT (id) DO NOTHING;
-
--- ============================================
--- 5. DANE - INVENTORIES
--- ============================================
-
-INSERT INTO inventories (id, name, type, start_date, end_date, start_time, end_time, unit_name, unit_address, inventory_method, status, created_at, updated_at, user_id) VALUES
-('1085556e-b161-4c39-b86d-5843f7f8f657', '2025', 'preliminary', NULL, NULL, NULL, NULL, '', '', 'ciągły', 'active', '2025-10-04 18:26:57.502511+00', '2025-10-04 18:26:57.502511+00', 'ca0e1370-aa88-4739-b343-b0b78d1c7699')
-ON CONFLICT (id) DO NOTHING;
-
--- ============================================
--- 6. INDEKSY I OPTYMALIZACJE
--- ============================================
-
--- Indeksy dla szybszego wyszukiwania
+CREATE INDEX IF NOT EXISTS idx_inventories_user_id ON inventories(user_id);
+CREATE INDEX IF NOT EXISTS idx_inventories_status ON inventories(status);
 CREATE INDEX IF NOT EXISTS idx_products_category_id ON products(category_id);
-CREATE INDEX IF NOT EXISTS idx_products_barcode ON products(barcode) WHERE barcode IS NOT NULL AND barcode != '';
+CREATE INDEX IF NOT EXISTS idx_products_user_id ON products(user_id);
+CREATE INDEX IF NOT EXISTS idx_products_name ON products(name);
+CREATE INDEX IF NOT EXISTS idx_products_barcode_search
+  ON products(barcode) WHERE barcode IS NOT NULL AND barcode != '';
 CREATE INDEX IF NOT EXISTS idx_inventory_entries_inventory_id ON inventory_entries(inventory_id);
 CREATE INDEX IF NOT EXISTS idx_inventory_entries_category_id ON inventory_entries(category_id);
-CREATE INDEX IF NOT EXISTS idx_final_inventory_entries_inventory_id ON final_inventory_entries(inventory_id);
-CREATE INDEX IF NOT EXISTS idx_final_inventory_entries_category_id ON final_inventory_entries(category_id);
+CREATE INDEX IF NOT EXISTS idx_inventory_entries_barcode ON inventory_entries(barcode);
+CREATE INDEX IF NOT EXISTS idx_final_inventory_entries_inventory_id
+  ON final_inventory_entries(inventory_id);
+CREATE INDEX IF NOT EXISTS idx_final_inventory_entries_category_id
+  ON final_inventory_entries(category_id);
+CREATE INDEX IF NOT EXISTS idx_audit_log_user_id ON audit_log(user_id);
+CREATE INDEX IF NOT EXISTS idx_audit_log_table_name ON audit_log(table_name);
+CREATE INDEX IF NOT EXISTS idx_audit_log_created_at ON audit_log(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_log_action ON audit_log(action);
+CREATE INDEX IF NOT EXISTS idx_app_users_login ON app_users(login);
+CREATE INDEX IF NOT EXISTS idx_app_users_password_is_hashed
+  ON app_users(password_is_hashed);
 
--- ============================================
--- 7. UWAGI DOTYCZĄCE MIGRACJI
--- ============================================
+-- ========================================
+-- 3. FUNKCJE I WYZWALACZE
+-- ========================================
 
--- UWAGA 1: Dane produktów (products)
--- Tabela zawiera 60 produktów. Ze względu na dużą ilość danych,
--- eksport znajduje się w osobnym pliku: products_data.sql
+CREATE OR REPLACE FUNCTION update_updated_at_column()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+  NEW.updated_at = now();
+  RETURN NEW;
+END;
+$$;
 
--- UWAGA 2: Dane inwentaryzacji (inventory_entries)
--- Tabela zawiera 66 wpisów inwentaryzacyjnych.
--- Eksport znajduje się w osobnym pliku: inventory_entries_data.sql
+CREATE OR REPLACE FUNCTION audit_trigger_func()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  current_user_id uuid;
+BEGIN
+  BEGIN
+    current_user_id := NULLIF(current_setting('app.current_user_id', true), '')::uuid;
+  EXCEPTION WHEN OTHERS THEN
+    current_user_id := NULL;
+  END;
 
--- UWAGA 3: Dane końcowej inwentaryzacji (final_inventory_entries)
--- Tabela zawiera 66 wpisów.
--- Eksport znajduje się w osobnym pliku: final_inventory_entries_data.sql
+  IF TG_OP = 'DELETE' THEN
+    INSERT INTO audit_log (user_id, action, table_name, record_id, old_data)
+    VALUES (current_user_id, 'DELETE', TG_TABLE_NAME, OLD.id, to_jsonb(OLD));
+    RETURN OLD;
+  ELSIF TG_OP = 'UPDATE' THEN
+    INSERT INTO audit_log (user_id, action, table_name, record_id, old_data, new_data)
+    VALUES (current_user_id, 'UPDATE', TG_TABLE_NAME, NEW.id, to_jsonb(OLD), to_jsonb(NEW));
+    RETURN NEW;
+  ELSIF TG_OP = 'INSERT' THEN
+    INSERT INTO audit_log (user_id, action, table_name, record_id, new_data)
+    VALUES (current_user_id, 'INSERT', TG_TABLE_NAME, NEW.id, to_jsonb(NEW));
+    RETURN NEW;
+  END IF;
 
--- UWAGA 4: Hasła użytkowników
--- WAŻNE: Hasła w tabeli app_users są przechowywane w formie PLAIN TEXT!
--- Przed uruchomieniem w środowisku produkcyjnym należy:
--- 1. Zastosować odpowiednie hashowanie haseł (np. bcrypt)
--- 2. Zaktualizować kod aplikacji do obsługi hashowanych haseł
+  RETURN NULL;
+EXCEPTION WHEN OTHERS THEN
+  RETURN COALESCE(NEW, OLD);
+END;
+$$;
 
--- UWAGA 5: Row Level Security (RLS)
--- Niektóre tabele mają włączony RLS, ale brak polityk dostępu.
--- Należy zdefiniować odpowiednie polityki RLS przed uruchomieniem produkcyjnym.
+CREATE OR REPLACE FUNCTION cleanup_old_audit_logs()
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  deleted_count integer;
+BEGIN
+  DELETE FROM audit_log
+  WHERE created_at < now() - interval '72 hours';
 
--- ============================================
--- 8. KONFIGURACJA POŁĄCZENIA
--- ============================================
+  GET DIAGNOSTICS deleted_count = ROW_COUNT;
+  RETURN deleted_count;
+END;
+$$;
 
--- Połączenie z bazą danych PostgreSQL:
--- Host: [TWÓJ_HOST]
--- Port: 5432 (domyślny)
--- Database: [NAZWA_BAZY]
--- User: [UŻYTKOWNIK]
--- Password: [HASŁO]
+DROP TRIGGER IF EXISTS update_app_users_updated_at ON app_users;
+DROP TRIGGER IF EXISTS update_inventories_updated_at ON inventories;
+DROP TRIGGER IF EXISTS update_products_updated_at ON products;
+DROP TRIGGER IF EXISTS update_inventory_entries_updated_at ON inventory_entries;
+DROP TRIGGER IF EXISTS update_final_inventory_entries_updated_at ON final_inventory_entries;
 
--- Przykładowe połączenie:
--- psql -h localhost -p 5432 -U postgres -d inventory_db -f database_export.sql
+CREATE TRIGGER update_app_users_updated_at
+  BEFORE UPDATE ON app_users FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+CREATE TRIGGER update_inventories_updated_at
+  BEFORE UPDATE ON inventories FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+CREATE TRIGGER update_products_updated_at
+  BEFORE UPDATE ON products FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+CREATE TRIGGER update_inventory_entries_updated_at
+  BEFORE UPDATE ON inventory_entries FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+CREATE TRIGGER update_final_inventory_entries_updated_at
+  BEFORE UPDATE ON final_inventory_entries FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
--- ============================================
--- KONIEC EKSPORTU SCHEMATU
--- ============================================
+DROP TRIGGER IF EXISTS audit_app_users_trigger ON app_users;
+DROP TRIGGER IF EXISTS audit_inventories_trigger ON inventories;
+DROP TRIGGER IF EXISTS audit_products_trigger ON products;
+DROP TRIGGER IF EXISTS audit_inventory_entries_trigger ON inventory_entries;
+DROP TRIGGER IF EXISTS audit_final_inventory_entries_trigger ON final_inventory_entries;
+
+CREATE TRIGGER audit_app_users_trigger
+  AFTER INSERT OR UPDATE OR DELETE ON app_users
+  FOR EACH ROW EXECUTE FUNCTION audit_trigger_func();
+CREATE TRIGGER audit_inventories_trigger
+  AFTER INSERT OR UPDATE OR DELETE ON inventories
+  FOR EACH ROW EXECUTE FUNCTION audit_trigger_func();
+CREATE TRIGGER audit_products_trigger
+  AFTER INSERT OR UPDATE OR DELETE ON products
+  FOR EACH ROW EXECUTE FUNCTION audit_trigger_func();
+CREATE TRIGGER audit_inventory_entries_trigger
+  AFTER INSERT OR UPDATE OR DELETE ON inventory_entries
+  FOR EACH ROW EXECUTE FUNCTION audit_trigger_func();
+CREATE TRIGGER audit_final_inventory_entries_trigger
+  AFTER INSERT OR UPDATE OR DELETE ON final_inventory_entries
+  FOR EACH ROW EXECUTE FUNCTION audit_trigger_func();
+
+-- ========================================
+-- 4. RLS I UPRAWNIENIA
+-- ========================================
+
+ALTER TABLE categories ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app_users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE inventories ENABLE ROW LEVEL SECURITY;
+ALTER TABLE products ENABLE ROW LEVEL SECURITY;
+ALTER TABLE inventory_entries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE final_inventory_entries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE audit_log ENABLE ROW LEVEL SECURITY;
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON categories TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON app_users TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON inventories TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON products TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON inventory_entries TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON final_inventory_entries TO anon, authenticated;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
+
+DROP POLICY IF EXISTS "Public can select categories" ON categories;
+DROP POLICY IF EXISTS "Public can insert categories" ON categories;
+DROP POLICY IF EXISTS "Public can update categories" ON categories;
+DROP POLICY IF EXISTS "Public can delete categories" ON categories;
+CREATE POLICY "Public can select categories" ON categories FOR SELECT TO anon, authenticated USING (true);
+CREATE POLICY "Public can insert categories" ON categories FOR INSERT TO anon, authenticated WITH CHECK (true);
+CREATE POLICY "Public can update categories" ON categories FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "Public can delete categories" ON categories FOR DELETE TO anon, authenticated USING (true);
+
+DROP POLICY IF EXISTS "Public can select app users" ON app_users;
+DROP POLICY IF EXISTS "Public can insert app users" ON app_users;
+DROP POLICY IF EXISTS "Public can update app users" ON app_users;
+DROP POLICY IF EXISTS "Public can delete app users" ON app_users;
+CREATE POLICY "Public can select app users" ON app_users FOR SELECT TO anon, authenticated USING (true);
+CREATE POLICY "Public can insert app users" ON app_users FOR INSERT TO anon, authenticated WITH CHECK (true);
+CREATE POLICY "Public can update app users" ON app_users FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "Public can delete app users" ON app_users FOR DELETE TO anon, authenticated USING (true);
+
+DROP POLICY IF EXISTS "Public can select inventories" ON inventories;
+DROP POLICY IF EXISTS "Public can insert inventories" ON inventories;
+DROP POLICY IF EXISTS "Public can update inventories" ON inventories;
+DROP POLICY IF EXISTS "Public can delete inventories" ON inventories;
+CREATE POLICY "Public can select inventories" ON inventories FOR SELECT TO anon, authenticated USING (true);
+CREATE POLICY "Public can insert inventories" ON inventories FOR INSERT TO anon, authenticated WITH CHECK (true);
+CREATE POLICY "Public can update inventories" ON inventories FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "Public can delete inventories" ON inventories FOR DELETE TO anon, authenticated USING (true);
+
+DROP POLICY IF EXISTS "Public can select products" ON products;
+DROP POLICY IF EXISTS "Public can insert products" ON products;
+DROP POLICY IF EXISTS "Public can update products" ON products;
+DROP POLICY IF EXISTS "Public can delete products" ON products;
+CREATE POLICY "Public can select products" ON products FOR SELECT TO anon, authenticated USING (true);
+CREATE POLICY "Public can insert products" ON products FOR INSERT TO anon, authenticated WITH CHECK (true);
+CREATE POLICY "Public can update products" ON products FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "Public can delete products" ON products FOR DELETE TO anon, authenticated USING (true);
+
+DROP POLICY IF EXISTS "Public can select inventory entries" ON inventory_entries;
+DROP POLICY IF EXISTS "Public can insert inventory entries" ON inventory_entries;
+DROP POLICY IF EXISTS "Public can update inventory entries" ON inventory_entries;
+DROP POLICY IF EXISTS "Public can delete inventory entries" ON inventory_entries;
+CREATE POLICY "Public can select inventory entries" ON inventory_entries FOR SELECT TO anon, authenticated USING (true);
+CREATE POLICY "Public can insert inventory entries" ON inventory_entries FOR INSERT TO anon, authenticated WITH CHECK (true);
+CREATE POLICY "Public can update inventory entries" ON inventory_entries FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "Public can delete inventory entries" ON inventory_entries FOR DELETE TO anon, authenticated USING (true);
+
+DROP POLICY IF EXISTS "Public can select final inventory entries" ON final_inventory_entries;
+DROP POLICY IF EXISTS "Public can insert final inventory entries" ON final_inventory_entries;
+DROP POLICY IF EXISTS "Public can update final inventory entries" ON final_inventory_entries;
+DROP POLICY IF EXISTS "Public can delete final inventory entries" ON final_inventory_entries;
+CREATE POLICY "Public can select final inventory entries" ON final_inventory_entries FOR SELECT TO anon, authenticated USING (true);
+CREATE POLICY "Public can insert final inventory entries" ON final_inventory_entries FOR INSERT TO anon, authenticated WITH CHECK (true);
+CREATE POLICY "Public can update final inventory entries" ON final_inventory_entries FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "Public can delete final inventory entries" ON final_inventory_entries FOR DELETE TO anon, authenticated USING (true);
+
+REVOKE ALL ON audit_log FROM anon, authenticated;
+GRANT SELECT, INSERT ON audit_log TO service_role;
+
+REVOKE EXECUTE ON FUNCTION audit_trigger_func() FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION cleanup_old_audit_logs() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION cleanup_old_audit_logs() TO service_role;
+
+-- ========================================
+-- 5. CZYSZCZENIE LOGÓW
+-- ========================================
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'cron') THEN
+    PERFORM cron.unschedule('cleanup-audit-logs');
+    PERFORM cron.schedule(
+      'cleanup-audit-logs',
+      '0 3 * * *',
+      'SELECT public.cleanup_old_audit_logs();'
+    );
+  END IF;
+EXCEPTION WHEN OTHERS THEN
+  NULL;
+END;
+$$;
+

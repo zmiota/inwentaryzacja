@@ -64,7 +64,7 @@ export default function CategoryManagement() {
         return;
       }
 
-      await categoryService.create(name);
+       await categoryService.create(name);
       showNotification('Kategoria została dodana', 'success');
       setNewCategoryName('');
       setIsAdding(false);
@@ -91,7 +91,7 @@ export default function CategoryManagement() {
         return;
       }
 
-      await categoryService.update(id, { name });
+      await categoryService.update(id, name);
       showNotification('Nazwa kategorii została zaktualizowana', 'success');
       setEditingId(null);
       loadCategories();

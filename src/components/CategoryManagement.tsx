@@ -15,7 +15,7 @@ export default function CategoryManagement() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
-  
+
   // Stan dla nowej kategorii
   const [newCategoryName, setNewCategoryName] = useState('');
   const [isAdding, setIsAdding] = useState(false);
@@ -27,7 +27,7 @@ export default function CategoryManagement() {
   // Stan dla usuwania kategorii
   const [deletingCategory, setDeletingCategory] = useState<Category | null>(null);
 
-const { showToast } = useNotification();
+  const { showToast } = useNotification();
   const { isOnline } = useNetwork();
 
   useEffect(() => {
@@ -41,7 +41,7 @@ const { showToast } = useNotification();
       setCategories(data || []);
     } catch (error) {
       console.error('Error loading categories:', error);
-      showNotification('Błąd podczas ładowania kategorii', 'error');
+      showToast('Błąd podczas ładowania kategorii', 'error');
     } finally {
       setLoading(false);
     }
@@ -52,7 +52,7 @@ const { showToast } = useNotification();
     if (!newCategoryName.trim()) return;
 
     if (!isOnline) {
-      showNotification('Brak połączenia z siecią. Nie można dodać kategorii.', 'error');
+      showToast('Brak połączenia z siecią. Nie można dodać kategorii.', 'error');
       return;
     }
 
@@ -60,18 +60,18 @@ const { showToast } = useNotification();
       const name = newCategoryName.trim();
       const existing = categories.find(c => c.name.toLowerCase() === name.toLowerCase());
       if (existing) {
-        showNotification('Kategoria o takiej nazwie już istnieje', 'error');
+        showToast('Kategoria o takiej nazwie już istnieje', 'error');
         return;
       }
 
-       await categoryService.create(name);
-      showNotification('Kategoria została dodana', 'success');
+      await categoryService.create(name);
+      showToast('Kategoria została dodana', 'success');
       setNewCategoryName('');
       setIsAdding(false);
-      loadCategories();
+      await loadCategories();
     } catch (error) {
       console.error('Error creating category:', error);
-      showNotification('Błąd podczas tworzenia kategorii', 'error');
+      showToast('Błąd podczas tworzenia kategorii', 'error');
     }
   };
 
@@ -79,7 +79,7 @@ const { showToast } = useNotification();
     if (!editingName.trim()) return;
 
     if (!isOnline) {
-      showNotification('Brak połączenia z siecią. Nie można edytować kategorii.', 'error');
+      showToast('Brak połączenia z siecią. Nie można edytować kategorii.', 'error');
       return;
     }
 
@@ -87,17 +87,17 @@ const { showToast } = useNotification();
       const name = editingName.trim();
       const existing = categories.find(c => c.name.toLowerCase() === name.toLowerCase() && c.id !== id);
       if (existing) {
-        showNotification('Kategoria o takiej nazwie już istnieje', 'error');
+        showToast('Kategoria o takiej nazwie już istnieje', 'error');
         return;
       }
 
       await categoryService.update(id, name);
-      showNotification('Nazwa kategorii została zaktualizowana', 'success');
+      showToast('Nazwa kategorii została zaktualizowana', 'success');
       setEditingId(null);
-      loadCategories();
+      await loadCategories();
     } catch (error) {
       console.error('Error updating category:', error);
-      showNotification('Błąd podczas aktualizacji kategorii', 'error');
+      showToast('Błąd podczas aktualizacji kategorii', 'error');
     }
   };
 
@@ -105,18 +105,18 @@ const { showToast } = useNotification();
     if (!deletingCategory) return;
 
     if (!isOnline) {
-      showNotification('Brak połączenia z siecią. Nie można usunąć kategorii.', 'error');
+      showToast('Brak połączenia z siecią. Nie można usunąć kategorii.', 'error');
       return;
     }
 
     try {
       await categoryService.delete(deletingCategory.id);
-      showNotification('Kategoria została usunięta', 'success');
+      showToast('Kategoria została usunięta', 'success');
       setDeletingCategory(null);
-      loadCategories();
+      await loadCategories();
     } catch (error) {
       console.error('Error deleting category:', error);
-      showNotification('Nie można usunąć kategorii (prawdopodobnie są do niej przypisane produkty)', 'error');
+      showToast('Nie można usunąć kategorii (prawdopodobnie są do niej przypisane produkty)', 'error');
     }
   };
 
@@ -248,7 +248,7 @@ const { showToast } = useNotification();
                         </h3>
                       </div>
                     </div>
-                    
+
                     {/* Przyciski akcji (edytuj / usuń) pojawiające się po najechaniu */}
                     <div className="flex justify-end gap-2 mt-4 pt-3 border-t border-gray-100 dark:border-gray-700 opacity-100 sm:opacity-0 group-hover:opacity-100 transition-opacity">
                       <button
@@ -290,3 +290,5 @@ const { showToast } = useNotification();
     </div>
   );
 }
+
+```

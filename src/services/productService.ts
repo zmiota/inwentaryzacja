@@ -96,27 +96,59 @@ export const productService = {
       return null;
     }
   },
-async createOrUpdate(productData: Omit<Product, 'id' | 'created_at' | 'updated_at' | 'user_id'>): Promise<Product | null> {
+async getByName(name: string): Promise<Product | null> {
     try {
-      let existingProduct = null;
+      const { data, error } = await supabase
+        .from('products')
+        .select('*, category:categories(*)')
+        .ilike('name', name.trim())
+        .limit(1)
+        .maybeSingle();
 
-      // 1. Próbuj znaleźć po kodzie kreskowym (jeśli podany)
-      if (productData.barcode) {
-        existingProduct = await this.getByBarcode(productData.barcode);
+      if (error) throw error;
+      return data;
+    } catch (error) {
+      console.error('Błąd pobierania po nazwie:', error);
+      return null;
+    }
+  },
+
+  async createOrUpdate(
+    productData: Omit<Product, 'id' | 'created_at' | 'updated_at' | 'user_id'>
+  ): Promise<Product | null> {
+    try {
+      const cleanName = productData.name.trim();
+      let existingProduct: Product | null = null;
+
+      // 1. Szukaj po kodzie kreskowym (jeśli podany)
+      if (productData.barcode && productData.barcode.trim() !== '') {
+        existingProduct = await this.getByBarcode(productData.barcode.trim());
+      }
+
+      // 2. Jeśli nie znaleziono po kodzie, szukaj po nazwie
+      if (!existingProduct && cleanName) {
+        existingProduct = await this.getByName(cleanName);
       }
 
       if (existingProduct) {
-        // 2. Jeśli istnieje - aktualizuj
-        return await this.update(existingProduct.id, productData);
+        // Produkt już istnieje -> aktualizujemy (lub po prostu zwróć `existingProduct`, jeśli nie chcesz nadpisywać jego danych)
+        return await this.update(existingProduct.id, {
+          ...productData,
+          name: cleanName,
+        });
       } else {
-        // 3. Jeśli nie istnieje - stwórz nowy
-        return await this.create(productData);
+        // Produktu nie ma w bazie -> tworzymy nowy
+        return await this.create({
+          ...productData,
+          name: cleanName,
+        });
       }
     } catch (error) {
       console.error('Błąd w createOrUpdate:', error);
       throw error;
     }
   },
+  
   async create(product: Omit<Product, 'id' | 'created_at' | 'updated_at'>): Promise<Product | null> {
     try {
       const storedUser = localStorage.getItem('app_user');

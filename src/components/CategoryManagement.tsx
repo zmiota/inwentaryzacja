@@ -64,7 +64,7 @@ export default function CategoryManagement() {
         return;
       }
 
-      await categoryService.create({ name });
+      await categoryService.create(name);
       showNotification('Kategoria została dodana', 'success');
       setNewCategoryName('');
       setIsAdding(false);

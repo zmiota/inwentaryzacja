@@ -27,7 +27,7 @@ export default function CategoryManagement() {
   // Stan dla usuwania kategorii
   const [deletingCategory, setDeletingCategory] = useState<Category | null>(null);
 
-  const { showNotification } = useNotification();
+const { showToast } = useNotification();
   const { isOnline } = useNetwork();
 
   useEffect(() => {
